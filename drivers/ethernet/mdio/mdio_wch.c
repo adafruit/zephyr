@@ -19,6 +19,11 @@ LOG_MODULE_REGISTER(mdio_wch, CONFIG_MDIO_LOG_LEVEL);
 #define ETH_MACMIIAR_PA_POS 11
 #define ETH_MACMIIAR_MR_POS 6
 
+#if defined(CONFIG_SOC_SERIES_CH32V4X7)
+/* CR = 100b: MDC is HCLK/102, valid for HCLK 150-200 MHz. RM 29.2.1.4 */
+#define ETH_MACMIIAR_CR_DIV102 (0x4U << 2)
+#endif /* CONFIG_SOC_SERIES_CH32V4X7 */
+
 #define PHY_RESPONSE_TIMEOUT_MS 20
 
 struct mdio_wch_config {
@@ -44,6 +49,10 @@ static int mdio_wch_transfer(const struct device *dev, uint8_t prtad, uint8_t re
 
 	tmpreg = config->regs->MACMIIAR;
 	tmpreg &= ~MACMIIAR_CR_MASK;
+#if defined(CONFIG_SOC_SERIES_CH32V4X7)
+	/* CR 0 (HCLK/42) is for 60-90 MHz HCLK. At 200 MHz it gives MDC of about 4.8 MHz. */
+	tmpreg |= ETH_MACMIIAR_CR_DIV102;
+#endif /* CONFIG_SOC_SERIES_CH32V4X7 */
 	tmpreg |= (((uint32_t)prtad << ETH_MACMIIAR_PA_POS) & ETH_MACMIIAR_PA);
 	tmpreg |= (((uint32_t)regad << ETH_MACMIIAR_MR_POS) & ETH_MACMIIAR_MR);
 
