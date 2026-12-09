@@ -329,11 +329,8 @@ release_desc:
 	dma_rx_desc_current->Status |= ETH_DMARxDesc_OWN;
 	dma_rx_desc_current = (struct eth_dma_desc *)(dma_rx_desc_current->Buffer2NextDescAddr);
 
-	/* Restart RX DMA if halted */
-	if (eth->DMASR & ETH_DMASR_RBUS) {
-		eth->DMASR = ETH_DMASR_RBUS;
-		eth->DMARPDR = 0;
-	}
+	/* Resume RX DMA in case it suspended on a full ring. Harmless if it is running. */
+	eth->DMARPDR = 0;
 
 	if (pkt == 0) {
 		eth_stats_update_errors_rx(data->iface);
@@ -382,7 +379,11 @@ static void eth_isr(const struct device *dev)
 	/* Error Flags */
 	if ((status_flags & ETH_DMA_IT_AIS) != 0U) {
 		if ((status_flags & ETH_DMA_IT_RBU) != 0U) {
-			eth->DMARPDR = 0; /* Re-trigger DMA Rx */
+			/* The ring is full. Re-triggering DMA here would raise RBU again at
+			 * once and starve the RX thread, so wake it: it resumes DMA after
+			 * it frees a descriptor.
+			 */
+			k_sem_give(&data->rx_int_sem);
 			eth->DMASR = ETH_DMA_IT_RBU;
 		}
 		eth->DMASR = ETH_DMA_IT_AIS;
