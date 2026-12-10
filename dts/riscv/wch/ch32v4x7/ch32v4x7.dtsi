@@ -139,5 +139,28 @@
 			num-bidir-endpoints = <8>;
 			status = "disabled";
 		};
+
+		/*
+		 * The RM has only the ETHMACEN gate (AHB bit 14, RCC_HBPCENR). Bits 15 and 16
+		 * are reserved, so the TX and RX clocks reuse the MAC gate.
+		 */
+		eth: mac: ethernet@40028000 {
+			compatible = "wch,ethernet", "snps,dwmac";
+			reg = <0x40028000 0x2000>;
+			clocks = <&rcc CH32V20X_V30X_CLOCK_ETHMAC>,
+				 <&rcc CH32V20X_V30X_CLOCK_ETHMAC>,
+				 <&rcc CH32V20X_V30X_CLOCK_ETHMAC>;
+			clock-names = "mac", "tx", "rx";
+			interrupt-parent = <&pfic>;
+			interrupts = <77>, <78>;
+			status = "disabled";
+
+			mdio: mdio {
+				compatible = "snps,dwmac-mdio";
+				#address-cells = <1>;
+				#size-cells = <0>;
+				status = "disabled";
+			};
+		};
 	};
 };

@@ -8,7 +8,7 @@ menuconfig ETH_WCH
 	select ETH_PHY_DRIVER
 	help
 	  Enable WCH Ethernet driver. It is available for
-	  all the CH32V307 and CH32V317 MCUs
+	  the CH32V307, CH32V317 and CH32V4x7 MCUs
 
 if ETH_WCH
 

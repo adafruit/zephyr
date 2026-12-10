@@ -28,6 +28,18 @@ LOG_MODULE_REGISTER(ethernet_wch, CONFIG_ETHERNET_LOG_LEVEL);
 #define ETH_MACCR_FES_1000M ((uint32_t)0x00008000)
 #define ETH_MACCR_FES_MASK  ((uint32_t)0x0000C000)
 
+#if defined(CONFIG_SOC_SERIES_CH32V4X7)
+/* ETH_PLL (HSE x 20 = 500 MHz) clocks the internal PHY. HSE must be 25 MHz. RM 3.3.4 */
+#define RCC_V4X7_ETH_PLLON  BIT(22)
+#define RCC_V4X7_ETH_PLLRDY BIT(23)
+/*
+ * PHY_CR, RM 29.2.1.20. Reset value is 0x40000001: PHY in reset and powered down.
+ * The RM says the bits always read as 0, so it is written, not read-modify-written.
+ */
+#define V4X7_ETH_PHY_CR_OFFSET 0x80
+#define V4X7_ETH_PHY_CR_RSTN   BIT(31) /* 1: PHY reset released, PD (bit 30) is 0 */
+#endif /* CONFIG_SOC_SERIES_CH32V4X7 */
+
 #define ETH_DMA_TX_TIMEOUT_MS (20U) /* transmit timeout in milliseconds */
 
 #define ETH_RXBUF_NB   (4U)
@@ -317,11 +329,8 @@ release_desc:
 	dma_rx_desc_current->Status |= ETH_DMARxDesc_OWN;
 	dma_rx_desc_current = (struct eth_dma_desc *)(dma_rx_desc_current->Buffer2NextDescAddr);
 
-	/* Restart RX DMA if halted */
-	if (eth->DMASR & ETH_DMASR_RBUS) {
-		eth->DMASR = ETH_DMASR_RBUS;
-		eth->DMARPDR = 0;
-	}
+	/* Resume RX DMA in case it suspended on a full ring. Harmless if it is running. */
+	eth->DMARPDR = 0;
 
 	if (pkt == 0) {
 		eth_stats_update_errors_rx(data->iface);
@@ -370,7 +379,11 @@ static void eth_isr(const struct device *dev)
 	/* Error Flags */
 	if ((status_flags & ETH_DMA_IT_AIS) != 0U) {
 		if ((status_flags & ETH_DMA_IT_RBU) != 0U) {
-			eth->DMARPDR = 0; /* Re-trigger DMA Rx */
+			/* The ring is full. Re-triggering DMA here would raise RBU again at
+			 * once and starve the RX thread, so wake it: it resumes DMA after
+			 * it frees a descriptor.
+			 */
+			k_sem_give(&data->rx_int_sem);
 			eth->DMASR = ETH_DMA_IT_RBU;
 		}
 		eth->DMASR = ETH_DMA_IT_AIS;
@@ -628,6 +641,20 @@ static int eth_wch_init(const struct device *dev)
 
 	int ret;
 
+#if defined(CONFIG_SOC_SERIES_CH32V4X7)
+	if (strcmp(config->connection_type, "internal") == 0) {
+		/* ETH_PLL (HSE x 20 = 500 MHz) clocks the internal PHY. RM 3.3.4 */
+		RCC->CTLR |= RCC_V4X7_ETH_PLLON;
+		for (int i = 0; (RCC->CTLR & RCC_V4X7_ETH_PLLRDY) == 0; i++) {
+			if (i >= 300) {
+				LOG_ERR("ETH_PLL did not become ready");
+				return -ETIMEDOUT;
+			}
+			k_busy_wait(10);
+		}
+	}
+#endif /* CONFIG_SOC_SERIES_CH32V4X7 */
+
 	/* enable clocks */
 	clock_sys = (clock_control_subsys_t *)(uintptr_t)config->clk_id;
 	ret = clock_control_on(config->clk_dev, clock_sys);
@@ -642,6 +669,7 @@ static int eth_wch_init(const struct device *dev)
 	}
 
 	if (strcmp(config->connection_type, "internal") == 0) {
+#if !defined(CONFIG_SOC_SERIES_CH32V4X7)
 		/* NOTE: Internal PHY is clocked by separate PLL3, independently of SYSCLK */
 
 		RCC->CTLR &= ~RCC_PLL3ON;
@@ -655,6 +683,7 @@ static int eth_wch_init(const struct device *dev)
 		}
 
 		EXTEN->EXTEN_CTR |= EXTEN_ETH_10M_EN;
+#endif /* !CONFIG_SOC_SERIES_CH32V4X7 */
 	} else if (strcmp(config->connection_type, "rmii") == 0) {
 		AFIO->PCFR1 |= AFIO_PCFR1_MII_RMII_SEL;
 	} else if (strcmp(config->connection_type, "rgmii") == 0) {
@@ -665,6 +694,20 @@ static int eth_wch_init(const struct device *dev)
 	/* Software Reset of MAC peripherals */
 	RCC->AHBRSTR |= RCC_ETHMACRST;
 	RCC->AHBRSTR &= ~RCC_ETHMACRST;
+
+#if defined(CONFIG_SOC_SERIES_CH32V4X7)
+	if (strcmp(config->connection_type, "internal") == 0) {
+		/*
+		 * Release PHY reset and clear power-down. PHYADDR_EN stays 0, so PHY address is 1.
+		 * Must follow the MAC reset above, as in the WCH EVT driver: written before it,
+		 * the DMA software reset in eth_mac_init() never completes.
+		 */
+		volatile uint32_t *phy_cr =
+			(volatile uint32_t *)((uintptr_t)config->regs + V4X7_ETH_PHY_CR_OFFSET);
+
+		*phy_cr = V4X7_ETH_PHY_CR_RSTN;
+	}
+#endif /* CONFIG_SOC_SERIES_CH32V4X7 */
 
 	/* configure pinmux */
 	ret = pinctrl_apply_state(config->pin_cfg, PINCTRL_STATE_DEFAULT);
@@ -735,8 +778,8 @@ static DEVICE_API(ethernet, eth_api) = {
 		.clk_rx_id = DT_INST_CLOCKS_CELL_BY_NAME(inst, rx, id),                            \
 		.mac_cfg = NET_ETH_MAC_DT_INST_CONFIG_INIT(inst),                                  \
 		.connection_type = DT_INST_PROP(inst, phy_connection_type),                        \
-		.internal_phy_pllmul_idx = DT_INST_ENUM_IDX(inst, internal_phy_pllmul),            \
-		.internal_phy_prediv_idx = DT_INST_ENUM_IDX(inst, internal_phy_prediv),            \
+		.internal_phy_pllmul_idx = DT_INST_ENUM_IDX_OR(inst, internal_phy_pllmul, 0),      \
+		.internal_phy_prediv_idx = DT_INST_ENUM_IDX_OR(inst, internal_phy_prediv, 0),      \
 		.pin_cfg = PINCTRL_DT_INST_DEV_CONFIG_GET(inst),                                   \
 		ETH_WCH_IRQ_HANDLER_FUNC(inst)};                                                   \
 	static struct eth_wch_data eth_wch_data_##inst;                                            \

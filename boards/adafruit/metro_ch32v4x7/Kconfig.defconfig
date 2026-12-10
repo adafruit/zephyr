@@ -14,4 +14,7 @@ configdefault BUILD_OUTPUT_UF2
 configdefault BUILD_OUTPUT_UF2_FAMILY_ID
 	default "0xf4b47471"
 
+configdefault ETH_DRIVER
+	default y
+
 endif # BOARD_ADAFRUIT_METRO_CH32V407 || BOARD_ADAFRUIT_METRO_CH32V467

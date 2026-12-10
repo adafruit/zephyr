@@ -51,4 +51,9 @@
 			bias-pull-up;
 		};
 	};
+
+	/* Internal PHY: the MDI pins are dedicated, so no GPIO pinmux is needed. */
+	mac_default: mac_default {};
+
+	mdio_default: mdio_default {};
 };
